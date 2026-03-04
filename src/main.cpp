@@ -1,0 +1,153 @@
+#include <Arduino.h>
+
+// --- PIN ASSIGNMENTS ---
+const int THROTTLE_PIN = 2; // Ch 2
+const int STEER_PIN = 3;    // Ch 4
+
+const int PWM1 = 9;  const int DIR1 = 10; 
+const int PWM2 = 11; const int DIR2 = 12; 
+
+// Volatile variables are used for interrupts
+volatile long pulse_start_T = 0;
+volatile int throttle_val = 1500;
+volatile long pulse_start_S = 0;
+volatile int steer_val = 1500;
+
+// Interrupt Service Routine for Throttle (D2)
+void readThrottle() {
+  if (digitalRead(THROTTLE_PIN) == HIGH) {
+    pulse_start_T = micros();
+  } else {
+    throttle_val = micros() - pulse_start_T;
+  }
+}
+
+// Interrupt Service Routine for Steer (D3)
+void readSteer() {
+  if (digitalRead(STEER_PIN) == HIGH) {
+    pulse_start_S = micros();
+  } else {
+    steer_val = micros() - pulse_start_S;
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  
+  pinMode(THROTTLE_PIN, INPUT);
+  pinMode(STEER_PIN, INPUT);
+
+  // Attach interrupts to pins 2 and 3
+  attachInterrupt(digitalPinToInterrupt(THROTTLE_PIN), readThrottle, CHANGE);
+  attachInterrupt(digitalPinToInterrupt(STEER_PIN), readSteer, CHANGE);
+  
+  pinMode(PWM1, OUTPUT); pinMode(DIR1, OUTPUT);
+  pinMode(PWM2, OUTPUT); pinMode(DIR2, OUTPUT);
+  
+  // Increase PWM frequency to reduce motor hum
+  // For pins 9,10 (Timer1)
+  TCCR1B = (TCCR1B & 0xF8) | 0x01;  // Increase frequency to 31.25 kHz
+  // For pins 11,3 (Timer2) 
+  TCCR2B = (TCCR2B & 0xF8) | 0x01;  // Increase frequency to 31.25 kHz
+}
+
+// --- ADD THIS TO THE TOP OF YOUR CODE ---
+const int MAX_POWER = 170; // Cap at 170 out of 255 (~67% speed)
+const int RAMP_RATE = 5;   // Motor acceleration/deceleration step (higher = faster)
+const int MIN_POWER = 50;  // Minimum motor power to reduce hum and ensure smooth operation
+
+void loop() {
+  // Store previous motor values (static = remembers value between loops)
+  static int prevLeftMotor = 0;
+  static int prevRightMotor = 0;
+  
+  int t = throttle_val;
+  int s = steer_val;
+
+  // 1. Map sticks to your MAX_POWER instead of 255
+  int speedVal = map(t, 1000, 2000, -MAX_POWER, MAX_POWER);
+  int turnVal = map(s, 1000, 2000, -MAX_POWER, MAX_POWER);
+
+  // 2. Deadzone (prevents creeping)
+  if (abs(speedVal) < 15) speedVal = 0;
+  if (abs(turnVal) < 15) turnVal = 0;
+
+  // Inside loop() after speedVal calculation:
+if (speedVal > 0) speedVal = map(speedVal, 1, MAX_POWER, MIN_POWER, MAX_POWER);
+else if (speedVal < 0) speedVal = map(speedVal, -1, -MAX_POWER, -MIN_POWER, -MAX_POWER);
+
+if (turnVal > 0) turnVal = map(turnVal, 1, MAX_POWER, MIN_POWER, MAX_POWER);
+else if (turnVal < 0) turnVal = map(turnVal, -1, -MAX_POWER, -MIN_POWER, -MAX_POWER);
+
+  // 3. Mixing Logic
+  int targetLeftMotor = speedVal - turnVal;
+  int targetRightMotor = speedVal + turnVal;
+
+  // 4. Final Constrain (ensure we never exceed MAX_POWER)
+  targetLeftMotor = constrain(targetLeftMotor, -MAX_POWER, MAX_POWER);
+  targetRightMotor = constrain(targetRightMotor, -MAX_POWER, MAX_POWER);
+
+  // 5. Gradual Ramp - Smoothly accelerate/decelerate motors
+  int leftMotor = prevLeftMotor;
+  int rightMotor = prevRightMotor;
+  
+  // Ramp left motor towards target
+  if (leftMotor < targetLeftMotor) {
+    leftMotor = min(leftMotor + RAMP_RATE, targetLeftMotor);
+  } else if (leftMotor > targetLeftMotor) {
+    leftMotor = max(leftMotor - RAMP_RATE, targetLeftMotor);
+  }
+  
+  // Ramp right motor towards target
+  if (rightMotor < targetRightMotor) {
+    rightMotor = min(rightMotor + RAMP_RATE, targetRightMotor);
+  } else if (rightMotor > targetRightMotor) {
+    rightMotor = max(rightMotor - RAMP_RATE, targetRightMotor);
+  }
+  
+  // Store current values for next loop
+  prevLeftMotor = leftMotor;
+  prevRightMotor = rightMotor;
+
+  // 6. Command Cytron
+  digitalWrite(DIR1, leftMotor >= 0 ? LOW : HIGH);
+  analogWrite(PWM1, abs(leftMotor));
+  digitalWrite(DIR2, rightMotor >= 0 ? HIGH : LOW);
+  analogWrite(PWM2, abs(rightMotor));
+
+  // Debugging
+  Serial.print("L_Motor: "); Serial.print(leftMotor);
+  Serial.print(" | R_Motor: "); Serial.println(rightMotor);
+  
+  delay(20);
+}
+
+/*
+void loop() {
+  // Now we just use the values the interrupts are updating in the background
+  int t = throttle_val;
+  int s = steer_val;
+
+  Serial.print("T: "); Serial.print(t);
+  Serial.print(" | S: "); Serial.println(s);
+
+  // Deadzone logic for safety
+  int speedVal = map(t, 1000, 2000, -255, 255);
+  int turnVal = map(s, 1000, 2000, -255, 255);
+
+  if (abs(speedVal) < 20) speedVal = 0;
+  if (abs(turnVal) < 20) turnVal = 0;
+
+  int leftMotor = speedVal + turnVal;
+  int rightMotor = speedVal - turnVal;
+
+  leftMotor = constrain(leftMotor, -255, 255);
+  rightMotor = constrain(rightMotor, -255, 255);
+
+  digitalWrite(DIR1, leftMotor >= 0 ? HIGH : LOW);
+  analogWrite(PWM1, abs(leftMotor));
+  digitalWrite(DIR2, rightMotor >= 0 ? HIGH : LOW);
+  analogWrite(PWM2, abs(rightMotor));
+
+  delay(20); // Smooths out the Serial output
+} */
