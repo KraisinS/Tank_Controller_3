@@ -12,13 +12,19 @@ volatile long pulse_start_T = 0;
 volatile int throttle_val = 1500;
 volatile long pulse_start_S = 0;
 volatile int steer_val = 1500;
+volatile unsigned long last_valid_throttle_us = 0;
+volatile unsigned long last_valid_steer_us = 0;
 
 // Interrupt Service Routine for Throttle (D2)
 void readThrottle() {
   if (digitalRead(THROTTLE_PIN) == HIGH) {
     pulse_start_T = micros();
   } else {
-    throttle_val = micros() - pulse_start_T;
+    unsigned long pw = micros() - pulse_start_T;
+    if (pw >= 900 && pw <= 2100) {
+      throttle_val = (int)pw;
+      last_valid_throttle_us = micros();
+    }
   }
 }
 
@@ -27,7 +33,11 @@ void readSteer() {
   if (digitalRead(STEER_PIN) == HIGH) {
     pulse_start_S = micros();
   } else {
-    steer_val = micros() - pulse_start_S;
+    unsigned long pw = micros() - pulse_start_S;
+    if (pw >= 900 && pw <= 2100) {
+      steer_val = (int)pw;
+      last_valid_steer_us = micros();
+    }
   }
 }
 
@@ -43,6 +53,12 @@ void setup() {
   
   pinMode(PWM1, OUTPUT); pinMode(DIR1, OUTPUT);
   pinMode(PWM2, OUTPUT); pinMode(DIR2, OUTPUT);
+
+  // Start in a guaranteed stopped state.
+  digitalWrite(DIR1, LOW);
+  digitalWrite(DIR2, LOW);
+  analogWrite(PWM1, 0);
+  analogWrite(PWM2, 0);
   
   // Increase PWM frequency to reduce motor hum
   // For pins 9,10 (Timer1)
@@ -60,13 +76,30 @@ void loop() {
   // Store previous motor values (static = remembers value between loops)
   static int prevLeftMotor = 0;
   static int prevRightMotor = 0;
-  
-  int t = throttle_val;
-  int s = steer_val;
+
+  int t;
+  int s;
+  unsigned long lastT;
+  unsigned long lastS;
+
+  // Atomic snapshot of ISR-updated shared variables (AVR int/long are multi-byte).
+  noInterrupts();
+  t = throttle_val;
+  s = steer_val;
+  lastT = last_valid_throttle_us;
+  lastS = last_valid_steer_us;
+  interrupts();
+
+  unsigned long now = micros();
+  bool rcSignalLost = (now - lastT > 100000UL) || (now - lastS > 100000UL);
+
+  // Keep mapping bounded even if an out-of-range pulse slips through.
+  t = constrain(t, 1000, 2000);
+  s = constrain(s, 1000, 2000);
 
   // 1. Map sticks to your MAX_POWER instead of 255
-  int speedVal = map(t, 1000, 2000, -MAX_POWER, MAX_POWER);
-  int turnVal = map(s, 1000, 2000, -MAX_POWER, MAX_POWER);
+  int speedVal = rcSignalLost ? 0 : map(t, 1000, 2000, -MAX_POWER, MAX_POWER);
+  int turnVal = rcSignalLost ? 0 : map(s, 1000, 2000, -MAX_POWER, MAX_POWER);
 
   // 2. Deadzone (prevents creeping)
   if (abs(speedVal) < 15) speedVal = 0;
