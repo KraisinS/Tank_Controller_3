@@ -1,8 +1,8 @@
 #include <Arduino.h>
 
 // --- PIN ASSIGNMENTS ---
-const int THROTTLE_PIN = 2; // Ch 2
-const int STEER_PIN = 3;    // Ch 4
+const int THROTTLE_PIN = 2; // Ch 2 (HotRC F-06A: trigger)
+const int STEER_PIN = 3;    // Ch 1 (HotRC F-06A: steering wheel)
 
 const int PWM1 = 9;  const int DIR1 = 10; 
 const int PWM2 = 11; const int DIR2 = 12; 
@@ -71,6 +71,7 @@ void setup() {
 const int MAX_POWER = 170; // Cap at 170 out of 255 (~67% speed)
 const int RAMP_RATE = 5;   // Motor acceleration/deceleration step (higher = faster)
 const int MIN_POWER = 50;  // Minimum motor power to reduce hum and ensure smooth operation
+const bool ALLOW_SPIN = false; // false: never command motors in opposite directions
 
 void loop() {
   // Store previous motor values (static = remembers value between loops)
@@ -113,8 +114,15 @@ if (turnVal > 0) turnVal = map(turnVal, 1, MAX_POWER, MIN_POWER, MAX_POWER);
 else if (turnVal < 0) turnVal = map(turnVal, -1, -MAX_POWER, -MIN_POWER, -MAX_POWER);
 
   // 3. Mixing Logic
-  int targetLeftMotor = speedVal - turnVal;
-  int targetRightMotor = speedVal + turnVal;
+  // Optional no-spin mode: constrain steering so wheel commands keep the same sign.
+  int mixedTurn = turnVal;
+  if (!ALLOW_SPIN) {
+    int maxTurnNoSpin = abs(speedVal);
+    mixedTurn = constrain(turnVal, -maxTurnNoSpin, maxTurnNoSpin);
+  }
+
+  int targetLeftMotor = speedVal - mixedTurn;
+  int targetRightMotor = speedVal + mixedTurn;
 
   // 4. Final Constrain (ensure we never exceed MAX_POWER)
   targetLeftMotor = constrain(targetLeftMotor, -MAX_POWER, MAX_POWER);
