@@ -72,6 +72,7 @@ const int MAX_POWER = 170; // Cap at 170 out of 255 (~67% speed)
 const int RAMP_RATE = 5;   // Motor acceleration/deceleration step (higher = faster)
 const int MIN_POWER = 50;  // Minimum motor power to reduce hum and ensure smooth operation
 const bool ALLOW_SPIN = false; // false: never command motors in opposite directions
+const int MIN_INNER_WHEEL_PERCENT = 25; // During turns, keep slower side at least this % of current speed
 
 void loop() {
   // Store previous motor values (static = remembers value between loops)
@@ -115,9 +116,12 @@ else if (turnVal < 0) turnVal = map(turnVal, -1, -MAX_POWER, -MIN_POWER, -MAX_PO
 
   // 3. Mixing Logic
   // Optional no-spin mode: constrain steering so wheel commands keep the same sign.
+  // Also keep the inside wheel rolling to avoid drag from a fully stopped side.
   int mixedTurn = turnVal;
   if (!ALLOW_SPIN) {
-    int maxTurnNoSpin = abs(speedVal);
+    int absSpeed = abs(speedVal);
+    int minInnerWheel = (absSpeed * MIN_INNER_WHEEL_PERCENT) / 100;
+    int maxTurnNoSpin = max(0, absSpeed - minInnerWheel);
     mixedTurn = constrain(turnVal, -maxTurnNoSpin, maxTurnNoSpin);
   }
 
