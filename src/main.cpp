@@ -68,11 +68,16 @@ void setup() {
 }
 
 // --- ADD THIS TO THE TOP OF YOUR CODE ---
-const int MAX_POWER = 170; // Cap at 170 out of 255 (~67% speed)
-const int RAMP_RATE = 5;   // Motor acceleration/deceleration step (higher = faster)
-const int MIN_POWER = 50;  // Minimum motor power to reduce hum and ensure smooth operation
+const int MAX_POWER = 220; // Cap at 220 out of 255 (~86% duty) for higher climb power
+const int RAMP_RATE = 8;   // Faster ramp helps reach useful torque sooner on slopes
+const int MIN_POWER = 65;  // Higher base torque to avoid bogging at low stick input
 const bool ALLOW_SPIN = false; // false: never command motors in opposite directions
 const int MIN_INNER_WHEEL_PERCENT = 25; // During turns, keep slower side at least this % of current speed
+const int THROTTLE_DEADZONE = 20; // Wider deadzone to prevent center jump/creep
+const int TURN_DEADZONE = 15;
+const int START_BOOST_BAND = 60; // 0..this command ramps smoothly up to MIN_POWER
+const int CRUISE_POWER = 100; // Normal driving cap for lower cruising speed
+const int TURBO_THRESHOLD_US = 430; // Unlock full power when throttle is near endpoint
 
 void loop() {
   // Store previous motor values (static = remembers value between loops)
@@ -104,15 +109,30 @@ void loop() {
   int turnVal = rcSignalLost ? 0 : map(s, 1000, 2000, -MAX_POWER, MAX_POWER);
 
   // 2. Deadzone (prevents creeping)
-  if (abs(speedVal) < 15) speedVal = 0;
-  if (abs(turnVal) < 15) turnVal = 0;
+  if (abs(speedVal) < THROTTLE_DEADZONE) speedVal = 0;
+  if (abs(turnVal) < TURN_DEADZONE) turnVal = 0;
 
-  // Inside loop() after speedVal calculation:
-if (speedVal > 0) speedVal = map(speedVal, 1, MAX_POWER, MIN_POWER, MAX_POWER);
-else if (speedVal < 0) speedVal = map(speedVal, -1, -MAX_POWER, -MIN_POWER, -MAX_POWER);
+  // Smooth throttle engagement: avoid a step jump from 0 straight to MIN_POWER.
+  int absSpeed = abs(speedVal);
+  if (absSpeed > 0) {
+    if (absSpeed <= START_BOOST_BAND) {
+      absSpeed = map(absSpeed, 1, START_BOOST_BAND, 0, MIN_POWER);
+    } else {
+      absSpeed = map(absSpeed, START_BOOST_BAND + 1, MAX_POWER, MIN_POWER + 1, MAX_POWER);
+    }
+    speedVal = (speedVal > 0) ? absSpeed : -absSpeed;
+  }
 
-if (turnVal > 0) turnVal = map(turnVal, 1, MAX_POWER, MIN_POWER, MAX_POWER);
-else if (turnVal < 0) turnVal = map(turnVal, -1, -MAX_POWER, -MIN_POWER, -MAX_POWER);
+  // Keep normal cruising speed lower; full power only near full trigger throw.
+  int throttleFromCenter = abs(t - 1500);
+  bool turboMode = throttleFromCenter >= TURBO_THRESHOLD_US;
+  int activePowerLimit = turboMode ? MAX_POWER : CRUISE_POWER;
+  if (!turboMode) {
+    speedVal = constrain(speedVal, -CRUISE_POWER, CRUISE_POWER);
+  }
+
+  if (turnVal > 0) turnVal = map(turnVal, 1, MAX_POWER, MIN_POWER, MAX_POWER);
+  else if (turnVal < 0) turnVal = map(turnVal, -1, -MAX_POWER, -MIN_POWER, -MAX_POWER);
 
   // 3. Mixing Logic
   // Optional no-spin mode: constrain steering so wheel commands keep the same sign.
@@ -128,9 +148,9 @@ else if (turnVal < 0) turnVal = map(turnVal, -1, -MAX_POWER, -MIN_POWER, -MAX_PO
   int targetLeftMotor = speedVal - mixedTurn;
   int targetRightMotor = speedVal + mixedTurn;
 
-  // 4. Final Constrain (ensure we never exceed MAX_POWER)
-  targetLeftMotor = constrain(targetLeftMotor, -MAX_POWER, MAX_POWER);
-  targetRightMotor = constrain(targetRightMotor, -MAX_POWER, MAX_POWER);
+  // 4. Final Constrain (respect cruise cap unless turbo is active)
+  targetLeftMotor = constrain(targetLeftMotor, -activePowerLimit, activePowerLimit);
+  targetRightMotor = constrain(targetRightMotor, -activePowerLimit, activePowerLimit);
 
   // 5. Gradual Ramp - Smoothly accelerate/decelerate motors
   int leftMotor = prevLeftMotor;
