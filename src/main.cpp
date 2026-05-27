@@ -3,6 +3,7 @@
 // --- PIN ASSIGNMENTS ---
 const int THROTTLE_PIN = 2; // Ch 2 (HotRC F-06A: trigger)
 const int STEER_PIN = 3;    // Ch 1 (HotRC F-06A: steering wheel)
+const int TURBO_PIN = 4;    // Ch 6 (press-hold turbo button)
 
 const int PWM1 = 9;  const int DIR1 = 10; 
 const int PWM2 = 11; const int DIR2 = 12; 
@@ -46,6 +47,7 @@ void setup() {
   
   pinMode(THROTTLE_PIN, INPUT);
   pinMode(STEER_PIN, INPUT);
+  pinMode(TURBO_PIN, INPUT);
 
   // Attach interrupts to pins 2 and 3
   attachInterrupt(digitalPinToInterrupt(THROTTLE_PIN), readThrottle, CHANGE);
@@ -77,7 +79,6 @@ const int THROTTLE_DEADZONE = 20; // Wider deadzone to prevent center jump/creep
 const int TURN_DEADZONE = 15;
 const int START_BOOST_BAND = 60; // 0..this command ramps smoothly up to MIN_POWER
 const int CRUISE_POWER = 100; // Normal driving cap for lower cruising speed
-const int TURBO_THRESHOLD_US = 430; // Unlock full power when throttle is near endpoint
 
 void loop() {
   // Store previous motor values (static = remembers value between loops)
@@ -123,13 +124,10 @@ void loop() {
     speedVal = (speedVal > 0) ? absSpeed : -absSpeed;
   }
 
-  // Keep normal cruising speed lower; full power only near full trigger throw.
-  int throttleFromCenter = abs(t - 1500);
-  bool turboMode = throttleFromCenter >= TURBO_THRESHOLD_US;
+  // CH6 on D4: press-hold button → turbo (full power), released → cruise cap.
+  unsigned long ch6 = pulseIn(TURBO_PIN, HIGH, 25000UL); // 25ms timeout
+  bool turboMode = (ch6 >= 1500);
   int activePowerLimit = turboMode ? MAX_POWER : CRUISE_POWER;
-  if (!turboMode) {
-    speedVal = constrain(speedVal, -CRUISE_POWER, CRUISE_POWER);
-  }
 
   if (turnVal > 0) turnVal = map(turnVal, 1, MAX_POWER, MIN_POWER, MAX_POWER);
   else if (turnVal < 0) turnVal = map(turnVal, -1, -MAX_POWER, -MIN_POWER, -MAX_POWER);
