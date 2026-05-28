@@ -132,20 +132,20 @@ void loop() {
 
   // 3. Mixing: 4-step inner wheel based on steering deflection from center (µs)
   //   Zone 0–124   → inner = 100% (nearly straight)
-  //   Zone 125–249 → inner =  60%
-  //   Zone 250–449 → inner =  45% (wide zone, easy to hold)
+  //   Zone 125–424 → inner =  50% (wide band)
+  //   Zone 425–449 → inner =  20%
   //   Zone 450–500 → inner =   0% (pivot, only at extreme end)
   int steerDeflect = abs(s - 1500);
   int innerPct;
   if      (steerDeflect < 125) innerPct = 100;
-  else if (steerDeflect < 250) innerPct =  60;
-  else if (steerDeflect < 450) innerPct =  45;
+  else if (steerDeflect < 425) innerPct =  50;
+  else if (steerDeflect < 450) innerPct =  20;
   else                          innerPct =   0;
 
   // CH2 speed gate: block 0% pivot when moving above 40% of current power limit.
   // This prevents jumping past 45% at speed — pivot only available when nearly stopped.
   int speedPct = (abs(speedVal) * 100) / max(1, activePowerLimit);
-  if (innerPct == 0 && speedPct > 40) innerPct = 45;
+  if (innerPct == 0 && speedPct > 40) innerPct = 20;
 
   int absSpd   = abs(speedVal);
   // Cap outer wheel to the active power limit BEFORE computing inner %.
