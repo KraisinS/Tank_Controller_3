@@ -73,8 +73,6 @@ void setup() {
 const int MAX_POWER = 220; // Cap at 220 out of 255 (~86% duty) for higher climb power
 const int RAMP_RATE = 8;   // Faster ramp helps reach useful torque sooner on slopes
 const int MIN_POWER = 65;  // Higher base torque to avoid bogging at low stick input
-const bool ALLOW_SPIN = false; // false: never command motors in opposite directions
-const int MIN_INNER_WHEEL_PERCENT = 25; // During turns, keep slower side at least this % of current speed
 const int THROTTLE_DEADZONE = 20; // Wider deadzone to prevent center jump/creep
 const int TURN_DEADZONE = 15;
 const int START_BOOST_BAND = 60; // 0..this command ramps smoothly up to MIN_POWER
@@ -99,7 +97,10 @@ void loop() {
   interrupts();
 
   unsigned long now = micros();
-  bool rcSignalLost = (now - lastT > 100000UL) || (now - lastS > 100000UL);
+  // rcSignalLost: only throttle timeout stops the tank (safety-critical).
+  // Steering timeout is NOT included — receivers stop sending at extreme deflection,
+  // which would falsely trigger rcLost every time the wheel is turned hard.
+  bool rcSignalLost = (now - lastT > 500000UL);
 
   // Keep mapping bounded even if an out-of-range pulse slips through.
   t = constrain(t, 1000, 2000);
@@ -129,22 +130,42 @@ void loop() {
   bool turboMode = (ch6 >= 1500);
   int activePowerLimit = turboMode ? MAX_POWER : CRUISE_POWER;
 
-  if (turnVal > 0) turnVal = map(turnVal, 1, MAX_POWER, MIN_POWER, MAX_POWER);
-  else if (turnVal < 0) turnVal = map(turnVal, -1, -MAX_POWER, -MIN_POWER, -MAX_POWER);
+  // 3. Mixing: 4-step inner wheel based on steering deflection from center (µs)
+  //   Zone 0–124   → inner = 100% (nearly straight)
+  //   Zone 125–249 → inner =  60%
+  //   Zone 250–449 → inner =  45% (wide zone, easy to hold)
+  //   Zone 450–500 → inner =   0% (pivot, only at extreme end)
+  int steerDeflect = abs(s - 1500);
+  int innerPct;
+  if      (steerDeflect < 125) innerPct = 100;
+  else if (steerDeflect < 250) innerPct =  60;
+  else if (steerDeflect < 450) innerPct =  45;
+  else                          innerPct =   0;
 
-  // 3. Mixing Logic
-  // Optional no-spin mode: constrain steering so wheel commands keep the same sign.
-  // Also keep the inside wheel rolling to avoid drag from a fully stopped side.
-  int mixedTurn = turnVal;
-  if (!ALLOW_SPIN) {
-    int absSpeed = abs(speedVal);
-    int minInnerWheel = (absSpeed * MIN_INNER_WHEEL_PERCENT) / 100;
-    int maxTurnNoSpin = max(0, absSpeed - minInnerWheel);
-    mixedTurn = constrain(turnVal, -maxTurnNoSpin, maxTurnNoSpin);
+  // CH2 speed gate: block 0% pivot when moving above 40% of current power limit.
+  // This prevents jumping past 45% at speed — pivot only available when nearly stopped.
+  int speedPct = (abs(speedVal) * 100) / max(1, activePowerLimit);
+  if (innerPct == 0 && speedPct > 40) innerPct = 45;
+
+  int absSpd   = abs(speedVal);
+  // Cap outer wheel to the active power limit BEFORE computing inner %.
+  // Without this, inner% is applied to the raw boosted speed (e.g. 207),
+  // so 45% of 207 = 93 — which stays under the 100 cap and is never corrected.
+  int outerSpd = min(absSpd, activePowerLimit);
+  int speedDir = (speedVal >= 0) ? 1 : -1;
+  int targetLeftMotor, targetRightMotor;
+  if (turnVal > 0) {
+    // Turn right: right = outer, left = inner
+    targetRightMotor = speedDir * outerSpd;
+    targetLeftMotor  = speedDir * ((outerSpd * innerPct) / 100);
+  } else if (turnVal < 0) {
+    // Turn left: left = outer, right = inner
+    targetLeftMotor  = speedDir * outerSpd;
+    targetRightMotor = speedDir * ((outerSpd * innerPct) / 100);
+  } else {
+    targetLeftMotor  = speedVal;
+    targetRightMotor = speedVal;
   }
-
-  int targetLeftMotor = speedVal - mixedTurn;
-  int targetRightMotor = speedVal + mixedTurn;
 
   // 4. Final Constrain (respect cruise cap unless turbo is active)
   targetLeftMotor = constrain(targetLeftMotor, -activePowerLimit, activePowerLimit);
@@ -179,8 +200,12 @@ void loop() {
   analogWrite(PWM2, abs(rightMotor));
 
   // Debugging
-  Serial.print("L_Motor: "); Serial.print(leftMotor);
-  Serial.print(" | R_Motor: "); Serial.println(rightMotor);
+  Serial.print("CH2:"); Serial.print(t);
+  Serial.print(" CH1:"); Serial.print(s);
+  Serial.print(" inner%:"); Serial.print(innerPct);
+  Serial.print(" rcLost:"); Serial.print(rcSignalLost ? "YES" : "NO");
+  Serial.print(" L:"); Serial.print(leftMotor);
+  Serial.print(" R:"); Serial.println(rightMotor);
   
   delay(20);
 }
