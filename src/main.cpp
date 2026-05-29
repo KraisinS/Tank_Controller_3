@@ -76,7 +76,7 @@ const int MIN_POWER = 65;  // Higher base torque to avoid bogging at low stick i
 const int THROTTLE_DEADZONE = 20; // Wider deadzone to prevent center jump/creep
 const int TURN_DEADZONE = 15;
 const int START_BOOST_BAND = 60; // 0..this command ramps smoothly up to MIN_POWER
-const int CRUISE_POWER = 100; // Normal driving cap for lower cruising speed
+const int CRUISE_POWER = 130; // Normal driving cap for lower cruising speed
 
 void loop() {
   // Store previous motor values (static = remembers value between loops)
@@ -152,24 +152,36 @@ void loop() {
   // Without this, inner% is applied to the raw boosted speed (e.g. 207),
   // so 45% of 207 = 93 — which stays under the 100 cap and is never corrected.
   int outerSpd = min(absSpd, activePowerLimit);
+
+  // Cruise-only outer wheel boost to compensate for reduced inner wheel:
+  //   inner=50% → outer +25%,  inner=20% → outer +20%
+  int outerBoostPct = 0;
+  if (!turboMode) {
+    if      (innerPct == 50) outerBoostPct = 40;
+    else if (innerPct == 20) outerBoostPct = 50;
+  }
+  // Allow boosted outer to exceed cruise cap (up to MAX_POWER) — that's the point of the boost.
+  int boostedOuter = constrain((outerSpd * (100 + outerBoostPct)) / 100, 0, MAX_POWER);
+
   int speedDir = (speedVal >= 0) ? 1 : -1;
   int targetLeftMotor, targetRightMotor;
   if (turnVal > 0) {
-    // Turn right: right = outer, left = inner
-    targetRightMotor = speedDir * outerSpd;
+    // Turn right: right = outer (boosted), left = inner
+    targetRightMotor = speedDir * boostedOuter;
     targetLeftMotor  = speedDir * ((outerSpd * innerPct) / 100);
   } else if (turnVal < 0) {
-    // Turn left: left = outer, right = inner
-    targetLeftMotor  = speedDir * outerSpd;
+    // Turn left: left = outer (boosted), right = inner
+    targetLeftMotor  = speedDir * boostedOuter;
     targetRightMotor = speedDir * ((outerSpd * innerPct) / 100);
   } else {
     targetLeftMotor  = speedVal;
     targetRightMotor = speedVal;
   }
 
-  // 4. Final Constrain (respect cruise cap unless turbo is active)
-  targetLeftMotor = constrain(targetLeftMotor, -activePowerLimit, activePowerLimit);
-  targetRightMotor = constrain(targetRightMotor, -activePowerLimit, activePowerLimit);
+  // 4. Final Constrain: allow outer boost to exceed cruise cap; straight driving still capped.
+  int targetLimit = (outerBoostPct > 0) ? MAX_POWER : activePowerLimit;
+  targetLeftMotor = constrain(targetLeftMotor, -targetLimit, targetLimit);
+  targetRightMotor = constrain(targetRightMotor, -targetLimit, targetLimit);
 
   // 5. Gradual Ramp - Smoothly accelerate/decelerate motors
   int leftMotor = prevLeftMotor;
