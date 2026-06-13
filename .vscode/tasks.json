@@ -4,7 +4,7 @@
     {
       "label": "Build Nano",
       "type": "shell",
-      "command": "/Users/kraisinsongwatana/.platformio/penv/bin/pio",
+      "command": "C:\\Users\\songw\\.platformio\\penv\\Scripts\\pio.exe",
       "args": [
         "run",
         "-e",
@@ -19,7 +19,7 @@
     {
       "label": "Flash Nano",
       "type": "shell",
-      "command": "/Users/kraisinsongwatana/.platformio/penv/bin/pio",
+      "command": "C:\\Users\\songw\\.platformio\\penv\\Scripts\\pio.exe",
       "args": [
         "run",
         "-e",

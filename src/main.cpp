@@ -1,9 +1,9 @@
 #include <Arduino.h>
 
 // --- PIN ASSIGNMENTS ---
-const int THROTTLE_PIN = 2; // Ch 2 (HotRC F-06A: trigger)
-const int STEER_PIN = 3;    // Ch 1 (HotRC F-06A: steering wheel)
-const int TURBO_PIN = 4;    // Ch 6 (press-hold turbo button)
+const int THROTTLE_PIN = 3; // FS-iA10B CH2 (throttle)
+const int STEER_PIN = 2;    // FS-iA10B CH1 (steering)
+const int TURBO_PIN = 4;    // FS-iA10B CH6 (switch/button)
 
 const int PWM1 = 9;  const int DIR1 = 10; 
 const int PWM2 = 11; const int DIR2 = 12; 
@@ -13,8 +13,11 @@ volatile long pulse_start_T = 0;
 volatile int throttle_val = 1500;
 volatile long pulse_start_S = 0;
 volatile int steer_val = 1500;
+volatile long pulse_start_B = 0;
+volatile int turbo_val = 1000;
 volatile unsigned long last_valid_throttle_us = 0;
 volatile unsigned long last_valid_steer_us = 0;
+volatile unsigned long last_valid_turbo_us = 0;
 
 // Interrupt Service Routine for Throttle (D2)
 void readThrottle() {
@@ -42,6 +45,19 @@ void readSteer() {
   }
 }
 
+// Pin change interrupt for CH6 on D4 (PD4 / PCINT20)
+ISR(PCINT2_vect) {
+  if (digitalRead(TURBO_PIN) == HIGH) {
+    pulse_start_B = micros();
+  } else {
+    unsigned long pw = micros() - pulse_start_B;
+    if (pw >= 900 && pw <= 2100) {
+      turbo_val = (int)pw;
+      last_valid_turbo_us = micros();
+    }
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   
@@ -52,6 +68,10 @@ void setup() {
   // Attach interrupts to pins 2 and 3
   attachInterrupt(digitalPinToInterrupt(THROTTLE_PIN), readThrottle, CHANGE);
   attachInterrupt(digitalPinToInterrupt(STEER_PIN), readSteer, CHANGE);
+
+  // Enable pin-change interrupt on D4 for CH6.
+  PCICR |= _BV(PCIE2);
+  PCMSK2 |= _BV(PCINT20);
   
   pinMode(PWM1, OUTPUT); pinMode(DIR1, OUTPUT);
   pinMode(PWM2, OUTPUT); pinMode(DIR2, OUTPUT);
@@ -85,15 +105,17 @@ void loop() {
 
   int t;
   int s;
+  int ch6;
   unsigned long lastT;
-  unsigned long lastS;
+  unsigned long lastB;
 
   // Atomic snapshot of ISR-updated shared variables (AVR int/long are multi-byte).
   noInterrupts();
   t = throttle_val;
   s = steer_val;
+  ch6 = turbo_val;
   lastT = last_valid_throttle_us;
-  lastS = last_valid_steer_us;
+  lastB = last_valid_turbo_us;
   interrupts();
 
   unsigned long now = micros();
@@ -125,9 +147,9 @@ void loop() {
     speedVal = (speedVal > 0) ? absSpeed : -absSpeed;
   }
 
-  // CH6 on D4: press-hold button → turbo (full power), released → cruise cap.
-  unsigned long ch6 = pulseIn(TURBO_PIN, HIGH, 25000UL); // 25ms timeout
-  bool turboMode = (ch6 >= 1500);
+  // CH6 on D4: turbo is only trusted while signal is fresh.
+  bool turboSignalValid = (now - lastB <= 500000UL);
+  bool turboMode = turboSignalValid && (ch6 >= 1500);
   int activePowerLimit = turboMode ? MAX_POWER : CRUISE_POWER;
 
   // 3. Mixing: 4-step inner wheel based on steering deflection from center (µs)
@@ -157,7 +179,7 @@ void loop() {
   //   inner=50% → outer +25%,  inner=20% → outer +20%
   int outerBoostPct = 0;
   if (!turboMode) {
-    if      (innerPct == 50) outerBoostPct = 40;
+    if      (innerPct == 50) outerBoostPct = 50;
     else if (innerPct == 20) outerBoostPct = 50;
   }
   // Allow boosted outer to exceed cruise cap (up to MAX_POWER) — that's the point of the boost.
@@ -166,13 +188,13 @@ void loop() {
   int speedDir = (speedVal >= 0) ? 1 : -1;
   int targetLeftMotor, targetRightMotor;
   if (turnVal > 0) {
-    // Turn right: right = outer (boosted), left = inner
-    targetRightMotor = speedDir * boostedOuter;
-    targetLeftMotor  = speedDir * ((outerSpd * innerPct) / 100);
-  } else if (turnVal < 0) {
-    // Turn left: left = outer (boosted), right = inner
+    // Turn right: left = outer (boosted), right = inner
     targetLeftMotor  = speedDir * boostedOuter;
     targetRightMotor = speedDir * ((outerSpd * innerPct) / 100);
+  } else if (turnVal < 0) {
+    // Turn left: right = outer (boosted), left = inner
+    targetRightMotor = speedDir * boostedOuter;
+    targetLeftMotor  = speedDir * ((outerSpd * innerPct) / 100);
   } else {
     targetLeftMotor  = speedVal;
     targetRightMotor = speedVal;
@@ -206,14 +228,16 @@ void loop() {
   prevRightMotor = rightMotor;
 
   // 6. Command Cytron
-  digitalWrite(DIR1, leftMotor >= 0 ? LOW : HIGH);
-  analogWrite(PWM1, abs(leftMotor));
-  digitalWrite(DIR2, rightMotor >= 0 ? HIGH : LOW);
-  analogWrite(PWM2, abs(rightMotor));
+  // Left/right wheel outputs are intentionally swapped to match wiring/mechanical orientation.
+  digitalWrite(DIR1, rightMotor >= 0 ? LOW : HIGH);
+  analogWrite(PWM1, abs(rightMotor));
+  digitalWrite(DIR2, leftMotor >= 0 ? HIGH : LOW);
+  analogWrite(PWM2, abs(leftMotor));
 
   // Debugging
   Serial.print("CH2:"); Serial.print(t);
   Serial.print(" CH1:"); Serial.print(s);
+  Serial.print(" CH6:"); Serial.print(ch6);
   Serial.print(" inner%:"); Serial.print(innerPct);
   Serial.print(" rcLost:"); Serial.print(rcSignalLost ? "YES" : "NO");
   Serial.print(" L:"); Serial.print(leftMotor);
